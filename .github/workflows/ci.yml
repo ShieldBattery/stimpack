@@ -6,61 +6,56 @@ jobs:
   check:
     name: Check
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: check
-          args: --manifest-path native/Cargo.toml
+      - uses: actions/checkout@v7
 
-  test:
-    name: Test Suite
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+  build:
+    name: Build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
-      - uses: actions-rs/cargo@v1
-        with:
-          command: test
-          args: --manifest-path native/Cargo.toml
+      - uses: actions/checkout@v7
 
-  fmt:
-    name: Rustfmt
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
-        with:
-          profile: minimal
-          toolchain: stable
-          override: true
-      - run: rustup component add rustfmt
-      - uses: actions-rs/cargo@v1
-        with:
-          command: fmt
-          args: --manifest-path native/Cargo.toml --all -- --check
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-  clippy:
-    name: Clippy
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v2
-      - uses: actions-rs/toolchain@v1
+      - uses: Swatinem/rust-cache@v2
         with:
-          profile: minimal
-          toolchain: stable
-          override: true
-      - run: rustup component add clippy
-      - uses: actions-rs/cargo@v1
+          workspaces: native
+
+      - name: Using Node.js 24.x
+        uses: actions/setup-node@v7
         with:
-          command: clippy
-          args: --manifest-path native/Cargo.toml -- -D warnings
+          node-version: '24.x'
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install Node.js dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Compile .node
+        run: pnpm run build-release
+
+      - name: Load the compiled module
+        run: node -e "const m = require('./native/index.node'); if (typeof m.launch !== 'function') process.exit(1)"
