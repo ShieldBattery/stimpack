@@ -10,32 +10,63 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context as AnyhowContext, Result, anyhow};
 use neon::context::Context;
 use neon::prelude::*;
-use ntapi::ntmmapi::{NtCreateSection, NtMapViewOfSection, NtUnmapViewOfSection, ViewUnmap};
 use shellcode::build_injected_code;
-use winapi::shared::minwindef::FALSE;
-use winapi::shared::ntdef::{LARGE_INTEGER, MAXULONG, NT_SUCCESS, OBJECT_ATTRIBUTES};
-use winapi::um::handleapi::CloseHandle;
-use winapi::um::memoryapi::{
-    ReadProcessMemory, VirtualProtectEx, VirtualQueryEx, WriteProcessMemory,
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::NtCreateSection;
+use windows_sys::Wdk::System::Memory::{NtMapViewOfSection, NtUnmapViewOfSection, ViewUnmap};
+use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    IMAGE_DATA_DIRECTORY, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_FILE_DLL,
+    IMAGE_FILE_HEADER, IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64, ReadProcessMemory,
+    WriteProcessMemory,
 };
-use winapi::um::processthreadsapi::{
-    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread,
-    STARTUPINFOW, TerminateProcess,
+use windows_sys::Win32::System::Kernel::MAXULONG;
+use windows_sys::Win32::System::Memory::{
+    MEM_FREE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+    PAGE_READWRITE, SEC_COMMIT, SEC_IMAGE, SECTION_MAP_EXECUTE, SECTION_MAP_READ,
+    SECTION_MAP_WRITE, SECTION_QUERY, VirtualProtectEx, VirtualQueryEx,
 };
-use winapi::um::synchapi::WaitForSingleObject;
-use winapi::um::sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO};
-use winapi::um::winbase::{CREATE_SUSPENDED, INFINITE};
-use winapi::um::winnt::{
-    HANDLE, IMAGE_DATA_DIRECTORY, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_TLS,
-    IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_EXPORT_DIRECTORY, IMAGE_FILE_DLL,
-    IMAGE_FILE_HEADER, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386, IMAGE_NT_HEADERS,
-    IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64, IMAGE_NT_SIGNATURE, IMAGE_TLS_DIRECTORY32,
-    IMAGE_TLS_DIRECTORY64, MEM_FREE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PVOID, SEC_COMMIT, SEC_IMAGE, SECTION_MAP_EXECUTE,
-    SECTION_MAP_READ, SECTION_MAP_WRITE, SECTION_QUERY,
+use windows_sys::Win32::System::SystemInformation::{
+    GetNativeSystemInfo, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386, SYSTEM_INFO,
+};
+use windows_sys::Win32::System::SystemServices::{
+    IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_EXPORT_DIRECTORY, IMAGE_NT_SIGNATURE,
+    IMAGE_TLS_DIRECTORY32, IMAGE_TLS_DIRECTORY64,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+    PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 mod shellcode;
+
+// These types are read directly from PE files in another process. Some windows-sys
+// definitions have lower Rust alignment than their winapi counterparts, but the
+// on-disk sizes and offsets must stay the same for both PE32 and PE32+.
+const _: () = {
+    assert!(mem::size_of::<IMAGE_DOS_HEADER>() == 64);
+    assert!(offset_of!(IMAGE_DOS_HEADER, e_lfanew) == 60);
+    assert!(mem::size_of::<IMAGE_FILE_HEADER>() == 20);
+    assert!(mem::size_of::<IMAGE_DATA_DIRECTORY>() == 8);
+    assert!(mem::size_of::<IMAGE_EXPORT_DIRECTORY>() == 40);
+    assert!(offset_of!(IMAGE_EXPORT_DIRECTORY, Name) == 12);
+    assert!(mem::size_of::<IMAGE_NT_HEADERS32>() == 248);
+    assert!(mem::size_of::<IMAGE_NT_HEADERS64>() == 264);
+    assert!(offset_of!(IMAGE_NT_HEADERS32, FileHeader) == 4);
+    assert!(offset_of!(IMAGE_NT_HEADERS64, FileHeader) == 4);
+    assert!(offset_of!(IMAGE_NT_HEADERS32, OptionalHeader) == 24);
+    assert!(offset_of!(IMAGE_NT_HEADERS64, OptionalHeader) == 24);
+    assert!(offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.ImageBase) == 52);
+    assert!(offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase) == 48);
+    assert!(offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.NumberOfRvaAndSizes) == 116);
+    assert!(offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.NumberOfRvaAndSizes) == 132);
+    assert!(offset_of!(IMAGE_NT_HEADERS32, OptionalHeader.DataDirectory) == 120);
+    assert!(offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.DataDirectory) == 136);
+    assert!(mem::size_of::<IMAGE_TLS_DIRECTORY32>() == 24);
+    assert!(mem::size_of::<IMAGE_TLS_DIRECTORY64>() == 40);
+    assert!(offset_of!(IMAGE_TLS_DIRECTORY32, AddressOfCallBacks) == 12);
+    assert!(offset_of!(IMAGE_TLS_DIRECTORY64, AddressOfCallBacks) == 24);
+};
 
 macro_rules! log {
     ($($args:tt)*) => {{
@@ -252,25 +283,24 @@ impl DynamicCodeSection {
             };
 
             // Create the section object
-            let mut section_max_size: LARGE_INTEGER = std::mem::zeroed();
-            section_max_size.u_mut().LowPart = round_to_pages(data.len()) as u32;
+            let section_max_size = round_to_pages(data.len()) as i64;
             let status = NtCreateSection(
                 ptr::addr_of_mut!(sect.h),
                 SECTION_MAP_READ | SECTION_MAP_WRITE | SECTION_QUERY | SECTION_MAP_EXECUTE,
                 ptr::addr_of_mut!(obj_attr),
-                ptr::addr_of_mut!(section_max_size),
+                &section_max_size,
                 PAGE_EXECUTE_READWRITE,
                 SEC_COMMIT,
                 ptr::null_mut(),
             );
-            if !NT_SUCCESS(status) {
+            if status < 0 {
                 return Err(anyhow!("Failed creating DynamicCodeSection {status:08x}"));
             }
 
             // Map it with write permissions so we can write to it
-            let mut section_offset: LARGE_INTEGER = std::mem::zeroed();
+            let mut section_offset: i64 = 0;
             let mut view_size: usize = 0;
-            let mut map_base: PVOID = ptr::null_mut();
+            let mut map_base = ptr::null_mut();
             let status = NtMapViewOfSection(
                 sect.h,
                 GetCurrentProcess(),
@@ -283,7 +313,7 @@ impl DynamicCodeSection {
                 0,
                 PAGE_READWRITE,
             );
-            if !NT_SUCCESS(status) {
+            if status < 0 {
                 return Err(anyhow!("Failed to map DynamicCodeSection {status:08x}"));
             }
 
@@ -423,7 +453,7 @@ impl Process {
     pub fn new_from_path(path: &str, args: &str, current_dir: &str) -> Result<(Self, HANDLE)> {
         unsafe {
             let mut process_info: PROCESS_INFORMATION = mem::zeroed();
-            let mut startup_info = STARTUPINFOW {
+            let startup_info = STARTUPINFOW {
                 cb: mem::size_of::<STARTUPINFOW>() as u32,
                 ..mem::zeroed()
             };
@@ -436,13 +466,13 @@ impl Process {
             let success = CreateProcessW(
                 win_path.as_ptr(),
                 win_args.as_mut_ptr(),
-                ptr::null_mut(),
-                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
                 FALSE,
                 CREATE_SUSPENDED,
-                ptr::null_mut(),
+                ptr::null(),
                 win_dir.as_ptr(),
-                &mut startup_info,
+                &startup_info,
                 &mut process_info,
             );
 
@@ -488,7 +518,7 @@ impl Process {
     pub fn virtual_query(&self, addr: usize) -> Result<MEMORY_BASIC_INFORMATION> {
         unsafe {
             let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-            let bytes = VirtualQueryEx(self.h, addr as PVOID, &mut mbi, mem::size_of_val(&mbi));
+            let bytes = VirtualQueryEx(self.h, addr as *const _, &mut mbi, mem::size_of_val(&mbi));
 
             if bytes == 0 {
                 return Err(io::Error::last_os_error().into());
@@ -504,8 +534,8 @@ impl Process {
         unsafe {
             if ReadProcessMemory(
                 self.h,
-                addr as PVOID,
-                buffer.as_mut_ptr() as PVOID,
+                addr as *const _,
+                buffer.as_mut_ptr() as *mut _,
                 length,
                 ptr::null_mut(),
             ) == FALSE
@@ -523,8 +553,8 @@ impl Process {
         unsafe {
             if ReadProcessMemory(
                 self.h,
-                addr as PVOID,
-                obj as PVOID,
+                addr as *const _,
+                obj as *mut _,
                 mem::size_of::<T>(),
                 ptr::null_mut(),
             ) == FALSE
@@ -547,8 +577,8 @@ impl Process {
             let mut written = 0usize;
             let result = WriteProcessMemory(
                 self.h,
-                addr as PVOID,
-                data.as_ptr() as PVOID,
+                addr as *const _,
+                data.as_ptr() as *const _,
                 data.len(),
                 &mut written,
             );
@@ -565,7 +595,7 @@ impl Process {
     pub fn protect(&self, addr: usize, length: usize, prot: u32) -> Result<u32> {
         unsafe {
             let mut old_prot = 0u32;
-            if VirtualProtectEx(self.h, addr as PVOID, length, prot, &mut old_prot) == FALSE {
+            if VirtualProtectEx(self.h, addr as *const _, length, prot, &mut old_prot) == FALSE {
                 return Err(anyhow::Error::from(io::Error::last_os_error())).with_context(|| {
                     format!(
                         "VirtualProtect({:x} Len:{:x} Prot:{:x}) failed",
@@ -613,11 +643,11 @@ impl Process {
 
             unsafe {
                 let mut view_size: usize = section.view_size();
-                let mut section_offset: LARGE_INTEGER = std::mem::zeroed();
+                let mut section_offset: i64 = 0;
                 let status = NtMapViewOfSection(
                     section.handle(),
                     self.h,
-                    ptr::addr_of_mut!(dest_addr) as *mut PVOID,
+                    ptr::addr_of_mut!(dest_addr) as *mut *mut _,
                     0,
                     section.view_size(),
                     ptr::addr_of_mut!(section_offset),
@@ -626,7 +656,7 @@ impl Process {
                     0,
                     prot,
                 );
-                if !NT_SUCCESS(status) {
+                if status < 0 {
                     log!("NtMapViewOfSection failed {status:08x}");
                     return None;
                 }
@@ -660,7 +690,8 @@ impl Process {
 
         // Read the FileHeader header
         let nt_header_addr = region.addr() + dos_hdr.e_lfanew as usize;
-        let file_header_addr = nt_header_addr + offset_of!(IMAGE_NT_HEADERS, FileHeader);
+        // The FileHeader follows the four-byte signature in both PE32 and PE32+.
+        let file_header_addr = nt_header_addr + 4;
         let mut file_header: IMAGE_FILE_HEADER = unsafe { mem::zeroed() };
         self.read_struct(file_header_addr, ptr::addr_of_mut!(file_header))
             .context("Reading image header")?;

@@ -14,14 +14,22 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1.0"
-ntapi = "0.4.3"
 
 [dependencies.neon]
 version = "1.1"
 
-[dependencies.winapi]
-version = "0.3.9"
+[dependencies.windows-sys]
+version = "0.61"
 features = [
-    "processthreadsapi", "memoryapi", "errhandlingapi", "libloaderapi", "sysinfoapi",
-	"handleapi", "winbase", "synchapi"
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_Memory",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
 ]
