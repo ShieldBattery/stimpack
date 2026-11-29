@@ -5,9 +5,9 @@ use std::mem::{self, offset_of};
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, OnceLock};
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result, anyhow};
 use neon::context::Context;
 use neon::prelude::*;
 use ntapi::ntmmapi::{NtCreateSection, NtMapViewOfSection, NtUnmapViewOfSection, ViewUnmap};
@@ -19,8 +19,8 @@ use winapi::um::memoryapi::{
     ReadProcessMemory, VirtualProtectEx, VirtualQueryEx, WriteProcessMemory,
 };
 use winapi::um::processthreadsapi::{
-    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, ResumeThread, TerminateProcess,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread,
+    STARTUPINFOW, TerminateProcess,
 };
 use winapi::um::synchapi::WaitForSingleObject;
 use winapi::um::sysinfoapi::{GetNativeSystemInfo, SYSTEM_INFO};
@@ -30,9 +30,9 @@ use winapi::um::winnt::{
     IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_EXPORT_DIRECTORY, IMAGE_FILE_DLL,
     IMAGE_FILE_HEADER, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_I386, IMAGE_NT_HEADERS,
     IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64, IMAGE_NT_SIGNATURE, IMAGE_TLS_DIRECTORY32,
-    IMAGE_TLS_DIRECTORY64, MEMORY_BASIC_INFORMATION, MEM_FREE, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PVOID, SECTION_MAP_EXECUTE, SECTION_MAP_READ,
-    SECTION_MAP_WRITE, SECTION_QUERY, SEC_COMMIT, SEC_IMAGE,
+    IMAGE_TLS_DIRECTORY64, MEM_FREE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PVOID, SEC_COMMIT, SEC_IMAGE, SECTION_MAP_EXECUTE,
+    SECTION_MAP_READ, SECTION_MAP_WRITE, SECTION_QUERY,
 };
 
 mod shellcode;
@@ -74,22 +74,39 @@ impl LogCallback {
     }
 }
 
-fn system_info() -> &'static SYSTEM_INFO {
-    static INIT: Once = Once::new();
-    static mut INFO: mem::MaybeUninit<SYSTEM_INFO> = mem::MaybeUninit::uninit();
+/// The parts of `SYSTEM_INFO` we use, as plain values so they can be stored in a `static`
+/// (`SYSTEM_INFO` itself contains raw pointers, so it isn't `Sync`).
+struct SystemInfo {
+    page_size: usize,
+    allocation_granularity: usize,
+    max_application_address: usize,
+}
 
-    unsafe {
-        INIT.call_once(|| GetNativeSystemInfo(INFO.as_mut_ptr()));
-        &*INFO.as_ptr()
-    }
+fn system_info() -> &'static SystemInfo {
+    static INFO: OnceLock<SystemInfo> = OnceLock::new();
+
+    INFO.get_or_init(|| {
+        let mut info = mem::MaybeUninit::<SYSTEM_INFO>::uninit();
+        // SAFETY: GetNativeSystemInfo cannot fail and always fills in the whole struct.
+        let info = unsafe {
+            GetNativeSystemInfo(info.as_mut_ptr());
+            info.assume_init()
+        };
+
+        SystemInfo {
+            page_size: info.dwPageSize as usize,
+            allocation_granularity: info.dwAllocationGranularity as usize,
+            max_application_address: info.lpMaximumApplicationAddress as usize,
+        }
+    })
 }
 
 fn page_size() -> usize {
-    system_info().dwPageSize as usize
+    system_info().page_size
 }
 
 fn allocation_granularity() -> usize {
-    system_info().dwAllocationGranularity as usize
+    system_info().allocation_granularity
 }
 
 fn round_to_pages(s: usize) -> usize {
@@ -370,12 +387,10 @@ pub struct MemRegionIter<'a> {
 
 impl<'a> MemRegionIter<'a> {
     pub fn new(proc: &'a Process) -> Self {
-        let system = system_info();
-
         Self {
             proc,
             curr_address: 0,
-            end_address: system.lpMaximumApplicationAddress as usize,
+            end_address: system_info().max_application_address,
         }
     }
 }
@@ -576,10 +591,10 @@ impl Process {
             }
 
             // If the user request to be after an address
-            if let Some(min_start) = min_start_addr {
-                if m.addr() < min_start {
-                    return None;
-                }
+            if let Some(min_start) = min_start_addr
+                && m.addr() < min_start
+            {
+                return None;
             }
 
             let mut dest_addr: usize = m.addr();
@@ -621,7 +636,7 @@ impl Process {
         })
     }
 
-    pub fn iter_regions(&self) -> MemRegionIter {
+    pub fn iter_regions(&self) -> MemRegionIter<'_> {
         MemRegionIter::new(self)
     }
 

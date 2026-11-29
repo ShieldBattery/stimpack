@@ -1046,7 +1046,7 @@ impl InjectHookCtx {
     pub unsafe fn to_bytes(&self) -> &[u8] {
         let p: *const Self = self;
         let p = p as *const u8;
-        std::slice::from_raw_parts(p, std::mem::size_of::<Self>())
+        unsafe { std::slice::from_raw_parts(p, std::mem::size_of::<Self>()) }
     }
 }
 
@@ -1078,7 +1078,7 @@ pub fn build_injected_code(
         );
     }
 
-    ctx.func_name[..func_name.as_bytes().len()].clone_from_slice(func_name.as_bytes());
+    ctx.func_name[..func_name.len()].clone_from_slice(func_name.as_bytes());
     code[ctx_ofs..ctx_ofs + mem::size_of::<InjectHookCtx>()]
         .clone_from_slice(unsafe { ctx.to_bytes() });
 
