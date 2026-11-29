@@ -2,15 +2,14 @@
 name = "stimpack"
 version = "0.1.0"
 description = "Rust-based Node.js native module for launching processes and injecting DLLs into them"
-authors = ["Travis Collins <travis@tec27.com> (http://tec27.com/)", "Jon Doron <arilou@gmail.com>", ]
+authors = ["Travis Collins <travis@tec27.com> (http://tec27.com/)", "Jon Doron <arilou@gmail.com>"]
 license = "MIT"
 edition = "2024"
+publish = false
 exclude = ["index.node"]
 
 [lib]
 crate-type = ["cdylib"]
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
 anyhow = "1.0"
