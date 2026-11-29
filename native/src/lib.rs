@@ -14,7 +14,7 @@ use shellcode::build_injected_code;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::NtCreateSection;
 use windows_sys::Wdk::System::Memory::{NtMapViewOfSection, NtUnmapViewOfSection, ViewUnmap};
-use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     IMAGE_DATA_DIRECTORY, IMAGE_DIRECTORY_ENTRY_EXPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_FILE_DLL,
     IMAGE_FILE_HEADER, IMAGE_NT_HEADERS32, IMAGE_NT_HEADERS64, ReadProcessMemory,
@@ -526,6 +526,25 @@ impl Process {
         }
     }
 
+    /// Forcibly terminates the process, making it exit with `exit_code`. Succeeds without doing
+    /// anything if the process has already exited.
+    ///
+    /// This only starts the termination, use `wait` to find out when the process is actually gone.
+    pub fn terminate(&self, exit_code: u32) -> Result<()> {
+        unsafe {
+            if TerminateProcess(self.h, exit_code) == FALSE {
+                let err = io::Error::last_os_error();
+                // Terminating a process that has already exited is an error, but one that leaves
+                // things in the state the caller wanted.
+                if WaitForSingleObject(self.h, 0) != WAIT_OBJECT_0 {
+                    return Err(anyhow::Error::from(err).context("TerminateProcess failed"));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn virtual_query(&self, addr: usize) -> Result<MEMORY_BASIC_INFORMATION> {
         unsafe {
             let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
@@ -1034,9 +1053,59 @@ fn wait_for_exit(mut cx: FunctionContext) -> JsResult<JsPromise> {
     Ok(promise)
 }
 
+/// The exit code given to processes that are forcibly terminated through `terminate`.
+const TERMINATED_EXIT_CODE: u32 = 1;
+
+fn terminate(mut cx: FunctionContext) -> JsResult<JsUndefined> {
+    let process = cx.argument::<JsBox<Arc<Process>>>(0)?;
+    match process.terminate(TERMINATED_EXIT_CODE) {
+        Ok(()) => Ok(cx.undefined()),
+        Err(e) => {
+            let msg = format!("{:?}", e);
+            cx.throw_error(msg)
+        }
+    }
+}
+
 #[neon::main]
 fn main(mut cx: ModuleContext) -> NeonResult<()> {
     cx.export_function("launch", launch)?;
     cx.export_function("waitForExit", wait_for_exit)?;
+    cx.export_function("terminate", terminate)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Starts a process that stays suspended, so it sticks around until something terminates it.
+    fn suspended_process() -> (Process, OwnedHandle) {
+        let cmd = std::env::var("ComSpec").expect("ComSpec should be set on Windows");
+        let (process, main_thread) = Process::new_from_path(&cmd, "", ".").unwrap();
+        (process, OwnedHandle(main_thread))
+    }
+
+    #[test]
+    fn terminate_ends_a_running_process_with_the_given_exit_code() {
+        let (process, _main_thread) = suspended_process();
+        let _terminate_if_test_fails = TerminateOnDrop(&process);
+
+        process.terminate(1234).unwrap();
+        process.wait(10_000);
+
+        assert_eq!(process.exit_code().unwrap(), 1234);
+    }
+
+    #[test]
+    fn terminate_succeeds_for_a_process_that_already_exited() {
+        let (process, _main_thread) = suspended_process();
+        let _terminate_if_test_fails = TerminateOnDrop(&process);
+        process.terminate(1234).unwrap();
+        process.wait(10_000);
+
+        process.terminate(5678).unwrap();
+
+        assert_eq!(process.exit_code().unwrap(), 1234);
+    }
 }

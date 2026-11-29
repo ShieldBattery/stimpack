@@ -36,3 +36,14 @@ export function launch(args: LaunchArgs): Promise<StimpackProcess>
  *  occurs while waiting for it to exit.
  */
 export function waitForExit(process: StimpackProcess): Promise<number>
+
+/**
+ * Forcibly terminates the given process, for cases where it can't be asked to exit on its own (e.g.
+ * because it has hung). Does nothing if the process has already exited.
+ *
+ * This only starts the termination: use {@link waitForExit} to find out when the process is
+ * actually gone. A process that gets terminated this way exits with code 1.
+ *
+ * @throws if the process could not be terminated
+ */
+export function terminate(process: StimpackProcess): void

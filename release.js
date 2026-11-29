@@ -108,7 +108,7 @@ function verifySignature() {
 function smokeTest() {
   const script = `
     const stimpack = require('./')
-    for (const name of ['launch', 'waitForExit']) {
+    for (const name of ['launch', 'waitForExit', 'terminate']) {
       if (typeof stimpack[name] !== 'function') {
         throw new Error('The built module is missing the ' + name + ' export')
       }
