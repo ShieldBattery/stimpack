@@ -881,6 +881,16 @@ fn write_proc_pointer<T: PeImage + ?Sized>(
     }
 }
 
+/// Lets a suspended thread start running.
+fn resume_thread(thread: HANDLE) -> Result<()> {
+    // ResumeThread returns the thread's previous suspend count, or -1 if it failed
+    if unsafe { ResumeThread(thread) } == u32::MAX {
+        return Err(io::Error::last_os_error().into());
+    }
+
+    Ok(())
+}
+
 fn start_injected(
     exe_path: &str,
     args: &str,
@@ -954,10 +964,8 @@ fn start_injected(
     .context("Failed to patch TLS callback entry")?;
     log!("TLS callback patched, resuming process..");
 
-    // Resume the process
-    unsafe {
-        ResumeThread(main_thread.0);
-    }
+    // Resume the process. If this fails it gets terminated rather than being left suspended forever.
+    resume_thread(main_thread.0).context("Failed to resume process")?;
 
     mem::forget(terminate_on_err);
     Ok(proc)
@@ -1077,6 +1085,8 @@ fn main(mut cx: ModuleContext) -> NeonResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
+
     use super::*;
 
     /// Starts a process that stays suspended, so it sticks around until something terminates it.
@@ -1084,6 +1094,29 @@ mod tests {
         let cmd = std::env::var("ComSpec").expect("ComSpec should be set on Windows");
         let (process, main_thread) = Process::new_from_path(&cmd, "", ".").unwrap();
         (process, OwnedHandle(main_thread))
+    }
+
+    #[test]
+    fn resume_thread_reports_failure() {
+        let err = resume_thread(ptr::null_mut()).unwrap_err();
+
+        let os_err = err.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(os_err.raw_os_error(), Some(ERROR_INVALID_HANDLE as i32));
+    }
+
+    #[test]
+    fn resume_thread_lets_a_suspended_process_run() {
+        // With these arguments cmd.exe exits by itself as soon as it's allowed to run
+        let cmd = std::env::var("ComSpec").expect("ComSpec should be set on Windows");
+        let (process, main_thread) =
+            Process::new_from_path(&cmd, "cmd.exe /c exit 7", ".").unwrap();
+        let main_thread = OwnedHandle(main_thread);
+        let _terminate_if_test_fails = TerminateOnDrop(&process);
+
+        resume_thread(main_thread.0).unwrap();
+        process.wait(10_000);
+
+        assert_eq!(process.exit_code().unwrap(), 7);
     }
 
     #[test]
