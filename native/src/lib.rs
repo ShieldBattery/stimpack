@@ -360,6 +360,17 @@ pub struct Process {
     h: HANDLE,
 }
 
+/// Closes the wrapped handle when dropped.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
 struct TerminateOnDrop<'a>(&'a Process);
 
 impl<'a> Drop for TerminateOnDrop<'a> {
@@ -863,6 +874,7 @@ fn start_injected(
     // Start the new process
     let (proc, main_thread) =
         Process::new_from_path(exe_path, args, current_dir).context("Failed to create process")?;
+    let main_thread = OwnedHandle(main_thread);
     log!("Process created");
     let terminate_on_err = TerminateOnDrop(&proc);
 
@@ -925,7 +937,7 @@ fn start_injected(
 
     // Resume the process
     unsafe {
-        ResumeThread(main_thread);
+        ResumeThread(main_thread.0);
     }
 
     mem::forget(terminate_on_err);
