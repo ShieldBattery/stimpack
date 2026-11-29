@@ -4,21 +4,25 @@
 
 ## Local development
 
-To do local development and testing, you can utilize `npm link` to work off of your local copy:
+This project uses [pnpm](https://pnpm.io/), pinned via the `packageManager` field in `package.json`.
+With [Corepack](https://github.com/nodejs/corepack) enabled (`corepack enable`), the right version
+is picked up automatically:
 
 ```sh
-cd path/to/stimpack
-yarn link
+pnpm install
+pnpm run build-debug
+```
+
+To do local development and testing, you can utilize `pnpm link` to work off of your local copy:
+
+```sh
 cd path/to/shieldbattery/app
-yarn link @shieldbattery/stimpack
+pnpm link path/to/stimpack
 ```
 
 To return to the published version:
 
 ```sh
-cd path/to/stimpack
-yarn unlink
 cd path/to/shieldbattery/app
-yarn unlink @shieldbattery/stimpack
-yarn install --check-files
+pnpm unlink @shieldbattery/stimpack
 ```
