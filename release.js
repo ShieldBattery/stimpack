@@ -124,6 +124,7 @@ function main() {
   checkPreconditions(version, dryRun)
 
   console.log(`\nReleasing ${tag}${dryRun ? ' (dry run)' : ''}`)
+  run('pnpm test')
   try {
     setVersion(version)
     run('pnpm run build-release')
