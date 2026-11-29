@@ -183,18 +183,4 @@ settings:
 
 importers:
 
-  .:
-    devDependencies:
-      cargo-cp-artifact:
-        specifier: ^0.1.6
-        version: 0.1.9
-
-packages:
-
-  cargo-cp-artifact@0.1.9:
-    resolution: {integrity: sha512-6F+UYzTaGB+awsTXg0uSJA1/b/B3DDJzpKVRu0UmyI7DmNeaAl2RFHuTGIN6fEgpadRxoXGb7gbC1xo4C3IdyA==}
-    hasBin: true
-
-snapshots:
-
-  cargo-cp-artifact@0.1.9: {}
+  .: {}

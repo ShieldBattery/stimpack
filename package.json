@@ -4,7 +4,7 @@
   "description": "Rust-based Node.js native module for launching processes and injecting DLLs into them",
   "main": "index.js",
   "scripts": {
-    "build": "cd native && cargo-cp-artifact -nc index.node -- cargo build --target=x86_64-pc-windows-msvc --message-format=json-render-diagnostics",
+    "build": "node ./build.js",
     "build-debug": "pnpm run build",
     "build-release": "pnpm run build --release",
     "release": "node ./release.js",
@@ -27,8 +27,5 @@
     "url": "https://github.com/ShieldBattery/stimpack/issues"
   },
   "homepage": "https://github.com/ShieldBattery/stimpack#readme",
-  "devDependencies": {
-    "cargo-cp-artifact": "^0.1.6"
-  },
   "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975"
 }
