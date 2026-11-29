@@ -52,44 +52,25 @@ thread_local!(static LOG_CALLBACK: RefCell<Option<LogCallback>> = const { RefCel
 
 struct LogCallback {
     channel: Channel,
-    callback: Arc<Option<Root<JsFunction>>>,
+    // With N-API 6+, Neon queues the root for release when the last Arc drops.
+    callback: Arc<Root<JsFunction>>,
 }
 
 impl LogCallback {
+    fn new(channel: Channel, callback: Root<JsFunction>) -> LogCallback {
+        LogCallback {
+            channel,
+            callback: Arc::new(callback),
+        }
+    }
+
     fn log(&self, msg: String) {
-        let cb = self.callback.clone();
+        let cb = Arc::clone(&self.callback);
         let _ = self.channel.try_send(move |mut cx| {
-            if let Some(ref cb) = *cb {
-                let cb = cb.to_inner(&mut cx);
-                cb.call_with(&cx).arg(cx.string(&msg)).exec(&mut cx)?;
-            }
+            let cb = cb.to_inner(&mut cx);
+            cb.call_with(&cx).arg(cx.string(&msg)).exec(&mut cx)?;
             Ok(())
         });
-    }
-}
-
-impl Drop for LogCallback {
-    fn drop(&mut self) {
-        // Awkwardly we need to consume Root in order to properly drop it (And properly dropping it
-        // is recommended in neon docs), but some of log callbacks may still be executing and we
-        // can't immediately get unique access to it.
-        // Try to wait for up to 5 seconds before giving up; neon is supposed to be able to clean
-        // leaks itself too, so it should be fine to leak in the end.
-        // And as long as LogCallback is just stored in TLS value, stalling for 5 seconds on thread
-        // end should not matter for anyone..
-        for i in 0..6 {
-            if let Some(cb) = Arc::get_mut(&mut self.callback) {
-                if let Some(inner) = cb.take() {
-                    let _ = self.channel.try_send(|mut cx| {
-                        inner.drop(&mut cx);
-                        Ok(())
-                    });
-                }
-            }
-            if i != 5 {
-                std::thread::sleep(std::time::Duration::from_millis(1000));
-            }
-        }
     }
 }
 
@@ -927,10 +908,7 @@ fn launch(mut cx: FunctionContext) -> JsResult<JsPromise> {
 
     let log_callback = params.get::<JsFunction, _, _>(cx, "logCallback")?;
     let log_callback = log_callback.root(cx);
-    let log_callback = LogCallback {
-        channel: channel.clone(),
-        callback: Arc::new(Some(log_callback)),
-    };
+    let log_callback = LogCallback::new(channel.clone(), log_callback);
 
     let (deferred, promise) = cx.promise();
     if INJECT_THREAD_COUNT.load(Ordering::Relaxed) > 10 {
