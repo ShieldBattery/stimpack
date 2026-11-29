@@ -858,6 +858,8 @@ fn start_injected(
     dll_path: &str,
     func_name: &str,
 ) -> Result<Process> {
+    let dll_path = shellcode::encode_dll_path(dll_path)?;
+
     // Start the new process
     let (proc, main_thread) =
         Process::new_from_path(exe_path, args, current_dir).context("Failed to create process")?;

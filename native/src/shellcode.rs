@@ -1,4 +1,7 @@
 use std::mem;
+
+use anyhow::{Result, ensure};
+
 const MAX_PATH: usize = windows_sys::Win32::Foundation::MAX_PATH as usize;
 
 static INJECTDLL_SC_32: &[u8; 0x2000] = &[
@@ -1050,11 +1053,24 @@ impl InjectHookCtx {
     }
 }
 
+pub(super) fn encode_dll_path(path: &str) -> Result<[u16; MAX_PATH]> {
+    let mut encoded = [0; MAX_PATH];
+    for (index, unit) in path.encode_utf16().enumerate() {
+        ensure!(
+            index < MAX_PATH - 1,
+            "DLL path exceeds the limit of {} UTF-16 code units",
+            MAX_PATH - 1
+        );
+        encoded[index] = unit;
+    }
+    Ok(encoded)
+}
+
 pub fn build_injected_code(
     is64bit: bool,
     ntdll_base: usize,
     thunk_addr: usize,
-    dll_path: &str,
+    dll_path: [u16; MAX_PATH],
     func_name: &str,
 ) -> Vec<u8> {
     let (mut code, ctx_ofs) = match is64bit {
@@ -1065,22 +1081,37 @@ pub fn build_injected_code(
     let mut ctx = InjectHookCtx {
         ntdll_base: ntdll_base as u64,
         thunk_addr: thunk_addr as u64,
-        dll_path: [0u16; MAX_PATH],
+        dll_path,
         func_name: [0u8; MAX_PATH],
     };
-
-    let wdll_path: Vec<u16> = dll_path.encode_utf16().collect();
-    unsafe {
-        std::ptr::copy(
-            wdll_path.as_ptr(),
-            std::ptr::addr_of_mut!(ctx.dll_path) as *mut u16,
-            wdll_path.len(),
-        );
-    }
 
     ctx.func_name[..func_name.len()].clone_from_slice(func_name.as_bytes());
     code[ctx_ofs..ctx_ofs + mem::size_of::<InjectHookCtx>()]
         .clone_from_slice(unsafe { ctx.to_bytes() });
 
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PATH, encode_dll_path};
+
+    #[test]
+    fn dll_path_leaves_room_for_a_terminator() {
+        let path = "a".repeat(MAX_PATH - 3) + "🚀";
+        let encoded = encode_dll_path(&path).unwrap();
+        assert!(
+            encoded[..MAX_PATH - 1]
+                .iter()
+                .copied()
+                .eq(path.encode_utf16())
+        );
+        assert_eq!(encoded[MAX_PATH - 1], 0);
+    }
+
+    #[test]
+    fn dll_path_rejects_a_surrogate_pair_that_exceeds_capacity() {
+        let path = "a".repeat(MAX_PATH - 2) + "🚀";
+        assert!(encode_dll_path(&path).is_err());
+    }
 }
