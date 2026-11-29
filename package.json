@@ -7,7 +7,8 @@
     "build": "cd native && cargo-cp-artifact -nc index.node -- cargo build --target=x86_64-pc-windows-msvc --message-format=json-render-diagnostics",
     "build-debug": "pnpm run build",
     "build-release": "pnpm run build --release",
-    "sign-binary": "sign-binary.bat",
+    "release": "node ./release.js",
+    "sign-binary": ".\\sign-binary.bat",
     "tag-prebuild": "node ./tag-prebuild.js",
     "test": "cd native && cargo test"
   },

@@ -26,3 +26,16 @@ To return to the published version:
 cd path/to/shieldbattery/app
 pnpm unlink @shieldbattery/stimpack
 ```
+
+## Releasing
+
+Releases are built and published locally, since the binary is signed with a hardware token. On a
+Windows machine with the token plugged in and `pnpm login` done:
+
+```sh
+pnpm run release 1.2.3
+```
+
+This bumps the version, builds and signs the binary, checks that the signature is valid and that the
+module loads, then commits, tags, publishes to npm, and pushes. Add `--dry-run` to do everything up to
+(but not including) the commit, to check that a release would work without publishing anything.
